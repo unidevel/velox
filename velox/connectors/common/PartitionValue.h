@@ -21,6 +21,10 @@
 #include "velox/type/Type.h"
 #include "velox/type/Variant.h"
 
+namespace facebook::velox::tz {
+class TimeZone;
+}
+
 namespace facebook::velox::connector {
 
 /// Converts partition key strings to typed values. TIMESTAMP and DATE have
@@ -68,12 +72,18 @@ class PartitionValue {
   /// - ARRAY: a JSON array, with elements parsed as the element type.
   ///   Supports null elements and nested arrays.
   ///
+  /// 'timezone', when non-null, is the zone a TIMESTAMP value is read in
+  /// before being shifted to UTC. It takes precedence over 'timestampMode',
+  /// which falls back to the process default zone for kLocalTime. Delta Lake
+  /// and Iceberg use it to honor the session timezone.
+  ///
   /// Fails for unsupported types and values that do not parse as 'type'.
   static Variant fromString(
       std::string_view value,
       const Type& type,
       TimestampMode timestampMode,
-      DateMode dateMode);
+      DateMode dateMode,
+      const tz::TimeZone* timezone = nullptr);
 };
 
 } // namespace facebook::velox::connector

@@ -48,6 +48,10 @@ namespace facebook::velox::memory {
 class MemoryPool;
 }
 
+namespace facebook::velox::tz {
+class TimeZone;
+}
+
 namespace facebook::velox::connector {
 
 /// Creates a constant vector of size 1 from a string representation of a value.
@@ -70,6 +74,10 @@ namespace facebook::velox::connector {
 /// an integer representing days since epoch (used by Iceberg). If false, parses
 /// the string as a date string in ISO 8601 format (used by Hive).
 ///
+/// @param timezone If non-null and type is TIMESTAMP, interprets the string
+/// value as local time in this zone and converts it to GMT. Takes precedence
+/// over 'isLocalTimestamp'.
+///
 /// @return A constant vector of size 1 containing the converted value, or a
 /// null constant if value is nullopt.
 /// @throws VeloxUserError if the string cannot be converted to the target type.
@@ -78,7 +86,8 @@ VectorPtr newConstantFromString(
     const std::optional<std::string>& value,
     velox::memory::MemoryPool* pool,
     bool isLocalTimestamp,
-    bool isDaysSinceEpoch);
+    bool isDaysSinceEpoch,
+    const tz::TimeZone* timezone = nullptr);
 
 class FileConfig;
 
@@ -335,6 +344,11 @@ class FileSplitReader {
   FileHandleFactory* const fileHandleFactory_;
   folly::Executor* const ioExecutor_;
   memory::MemoryPool* const pool_;
+
+  // Session time zone and whether TIMESTAMP partition values are read in it.
+  const tz::TimeZone* sessionTimezone_;
+  bool adjustTimestampToTimezone_;
+
   const std::shared_ptr<common::ScanSpec> scanSpec_;
   // Subfield filters from HiveDataSource, includes both original
   // subfieldFilters and filters extracted from remainingFilter. Used by

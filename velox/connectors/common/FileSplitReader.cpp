@@ -26,76 +26,20 @@
 #include "velox/connectors/common/PartitionValue.h"
 #include "velox/dwio/common/ReaderFactory.h"
 #include "velox/dwio/common/ScanSpec.h"
-#include "velox/functions/prestosql/types/TimestampWithTimeZoneType.h"
-#include "velox/type/TimestampConversion.h"
 #include "velox/type/tz/TimeZoneMap.h"
 
 namespace facebook::velox::connector {
-namespace {
-
-// Parses a TIMESTAMP WITH TIME ZONE value using CAST(varchar AS TIMESTAMP WITH
-// TIME ZONE) syntax and returns its UTC milliseconds packed with its time zone
-// key. A value naming a zone or carrying an offset is shifted to UTC and
-// recorded with that zone. A value with no zone is taken as already UTC, which
-// diverges from the cast: CAST would interpret it in the session time zone,
-// but a partition value has no session and would otherwise be ambiguous.
-// Sub-millisecond precision is truncated, since the packed layout has no room
-// for it.
-//
-// Returns nullopt if 'value' is not a timestamp string at all, leaving the
-// caller to decide how to interpret it.
-std::optional<int64_t> tryPackTimestampWithTimeZone(std::string_view value) {
-  auto parsed = util::fromTimestampWithTimezoneString(
-      StringView(value), util::TimestampParseMode::kPrestoCast);
-  if (parsed.hasError()) {
-    return std::nullopt;
-  }
-
-  auto [timestamp, timeZone, offsetMillis] = std::move(parsed).value();
-  if (timeZone == nullptr) {
-    // An offset outside the range covered by named zones parses but has no key
-    // to pack with, so reject it rather than record the instant under a
-    // different zone.
-    VELOX_USER_CHECK(
-        !offsetMillis.has_value(),
-        "Unknown timezone in TIMESTAMP WITH TIME ZONE value: {}",
-        value);
-    // The string carries no zone, so the value is already UTC.
-    static const TimeZoneKey kUtcKey = tz::getTimeZoneID("UTC");
-    return pack(timestamp.toMillis(), kUtcKey);
-  }
-
-  timestamp.toGMT(*timeZone);
-  return pack(timestamp.toMillis(), timeZone->id());
-}
-
-} // namespace
 
 VectorPtr newConstantFromString(
     const TypePtr& type,
     const std::optional<std::string>& value,
     velox::memory::MemoryPool* pool,
     bool isLocalTimestamp,
-    bool isDaysSinceEpoch) {
+    bool isDaysSinceEpoch,
+    const tz::TimeZone* timezone) {
   if (!value.has_value()) {
     return BaseVector::createNullConstant(type, 1, pool);
   }
-
-  if (isTimestampWithTimeZoneType(type)) {
-    if (const auto packed = tryPackTimestampWithTimeZone(value.value())) {
-      return BaseVector::createConstant(type, Variant(*packed), 1, pool);
-    }
-    // Not a timestamp string. An already packed integer is accepted too, so
-    // that a table can store pre-packed values, matching how an unannotated
-    // INT64 column read as this type passes its values through.
-    const auto packed = folly::tryTo<int64_t>(value.value());
-    VELOX_USER_CHECK(
-        packed.hasValue(),
-        "Cannot convert value to TIMESTAMP WITH TIME ZONE: {}",
-        value.value());
-    return BaseVector::createConstant(type, Variant(packed.value()), 1, pool);
-  }
-
   return BaseVector::createConstant(
       type,
       PartitionValue::fromString(
@@ -104,7 +48,8 @@ VectorPtr newConstantFromString(
           isLocalTimestamp ? PartitionValue::TimestampMode::kLocalTime
                            : PartitionValue::TimestampMode::kUtc,
           isDaysSinceEpoch ? PartitionValue::DateMode::kDaysSinceEpoch
-                           : PartitionValue::DateMode::kIsoString),
+                           : PartitionValue::DateMode::kIsoString,
+          timezone),
       1,
       pool);
 }
@@ -162,6 +107,11 @@ FileSplitReader::FileSplitReader(
       fileHandleFactory_(fileHandleFactory),
       ioExecutor_(ioExecutor),
       pool_(connectorQueryCtx->memoryPool()),
+      sessionTimezone_(
+          connectorQueryCtx->sessionTimezone().empty()
+              ? nullptr
+              : tz::locateZone(connectorQueryCtx->sessionTimezone())),
+      adjustTimestampToTimezone_(connectorQueryCtx->adjustTimestampToTimezone()),
       scanSpec_(scanSpec),
       subfieldFiltersForValidation_(subfieldFiltersForValidation),
       fileSplit_(fileSplit),
@@ -592,7 +542,8 @@ void FileSplitReader::setPartitionValue(
       connectorQueryCtx_->memoryPool(),
       fileConfig_->readTimestampPartitionValueAsLocalTime(
           connectorQueryCtx_->sessionProperties()),
-      it->second->isPartitionDateValueDaysSinceEpoch());
+      it->second->isPartitionDateValueDaysSinceEpoch(),
+      adjustTimestampToTimezone_ ? sessionTimezone_ : nullptr);
   spec->setConstantValue(constant);
 }
 

@@ -1335,7 +1335,8 @@ std::vector<TypePtr> IcebergSplitReader::adaptColumns(
           iter->second,
           connectorQueryCtx_->memoryPool(),
           readTimestampAsLocalTime,
-          false);
+          false,
+          adjustTimestampToTimezone_ ? sessionTimezone_ : nullptr);
       childSpec->setConstantValue(constant);
     } else {
       auto fileTypeIdx = fileType->getChildIdxIfExists(fieldName);
