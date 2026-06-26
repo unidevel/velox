@@ -346,8 +346,8 @@ class FileSplitReader {
   memory::MemoryPool* const pool_;
 
   // Session time zone and whether TIMESTAMP partition values are read in it.
-  const tz::TimeZone* sessionTimezone_;
-  bool adjustTimestampToTimezone_;
+  const tz::TimeZone* const sessionTimezone_;
+  const bool adjustTimestampToTimezone_;
 
   const std::shared_ptr<common::ScanSpec> scanSpec_;
   // Subfield filters from HiveDataSource, includes both original
