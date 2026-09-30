@@ -75,7 +75,7 @@ velox_add_library(
 
 velox_link_libraries(
   velox_hive_connector
-  PUBLIC velox_file_connector velox_hive_delta_splitreader
+  PUBLIC velox_file_connector
   PRIVATE
     velox_common_io
     velox_connector
