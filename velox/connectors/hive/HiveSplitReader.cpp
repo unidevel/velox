@@ -18,8 +18,6 @@
 
 #include "velox/connectors/common/FileConfig.h"
 #include "velox/connectors/hive/HiveConnectorSplit.h"
-#include "velox/connectors/hive/delta/DeltaSplitReader.h"
-#include "velox/connectors/hive/delta/HiveDeltaSplit.h"
 
 namespace facebook::velox::connector::hive {
 
