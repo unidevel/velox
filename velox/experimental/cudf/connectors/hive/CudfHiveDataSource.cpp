@@ -30,6 +30,7 @@
 #include "velox/common/Casts.h"
 #include "velox/common/io/IoStatisticsRuntimeStats.h"
 #include "velox/common/time/Timer.h"
+#include "velox/connectors/hive/ConstantFromString.h"
 #include "velox/connectors/hive/FileColumnHandle.h"
 #include "velox/connectors/hive/FileHandle.h"
 #include "velox/connectors/hive/FileSplitReader.h"
@@ -43,6 +44,7 @@
 #include "velox/expression/ExprOptimizer.h"
 #include "velox/functions/lib/string/StringImpl.h"
 #include "velox/type/Filter.h"
+#include "velox/functions/prestosql/types/TimestampWithTimeZoneType.h"
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/scalar/scalar.hpp>
@@ -321,6 +323,8 @@ CudfHiveDataSource::CudfHiveDataSource(
     }
   };
 
+  std::vector<std::string> scanColumnNames;
+  std::vector<TypePtr> scanColumnTypes;
   // Set up column projection if needed. A partition key is not in the data
   // file, so it is materialized per split instead of being read.
   for (uint32_t i = 0; i < outputType_->size(); ++i) {
@@ -333,6 +337,8 @@ CudfHiveDataSource::CudfHiveDataSource(
 
     auto* handle = static_cast<const hive::HiveColumnHandle*>(it->second.get());
     const auto& name = handle->name();
+    scanColumnNames.push_back(name);
+    scanColumnTypes.push_back(handle->dataType());
     outputSourceNames_.push_back(name);
     if (const auto* partitionKey = partitionKeyHandle(name)) {
       addPartitionKey(name, outputType_->childAt(i), *partitionKey);
@@ -343,6 +349,11 @@ CudfHiveDataSource::CudfHiveDataSource(
     readColumnSet_.emplace(name);
     readColumnNames_.emplace_back(name);
   }
+  // Types of the scan's own columns, keyed by table column name. Used as the
+  // last resort when resolving read column types, so that a projected
+  // partition column (not a data column) still resolves for Delta.
+  scanColumnsType_ =
+      ROW(std::move(scanColumnNames), std::move(scanColumnTypes));
 
   // Copy subfield filters.
   for (const auto& [k, v] : tableHandle_->subfieldFilters()) {
@@ -375,6 +386,31 @@ CudfHiveDataSource::CudfHiveDataSource(
         subfield.baseName(), partitionKey->dataType(), *partitionKey);
     partitionKeyFilters_.emplace(subfield.clone(), std::move(it->second));
     it = subfieldFilters_.erase(it);
+  }
+
+  // The cuDF reader filters raw Parquet timestamps before packing zoned
+  // timestamps. Only filters that do not inspect a value are safe.
+  for (const auto& [field, filter] : subfieldFilters_) {
+    if (field.path().size() != 1) {
+      continue;
+    }
+    const auto& name = field.baseName();
+    if (!isTimestampWithTimeZoneType(
+            resolveScanColumnType(*tableHandle_, name, scanColumnsType_))) {
+      continue;
+    }
+    switch (filter->kind()) {
+      case common::FilterKind::kAlwaysTrue:
+      case common::FilterKind::kAlwaysFalse:
+      case common::FilterKind::kIsNull:
+      case common::FilterKind::kIsNotNull:
+        break;
+      default:
+        VELOX_NYI(
+            "Filter pushdown on TIMESTAMP WITH TIME ZONE is not supported by the cuDF Parquet reader: {} {}",
+            name,
+            filter->toString());
+    }
   }
 
   // Add fields in the filter to the columns to read if not there
@@ -639,6 +675,9 @@ void CudfHiveDataSource::setFromDataSource(std::unique_ptr<DataSource> source) {
   runtimeStats_.skippedSplits += preparedSource->runtimeStats_.skippedSplits;
   runtimeStats_.processedSplits +=
       preparedSource->runtimeStats_.processedSplits;
+  runtimeStats_.skippedStrides += preparedSource->runtimeStats_.skippedStrides;
+  runtimeStats_.processedStrides +=
+      preparedSource->runtimeStats_.processedStrides;
   runtimeStats_.skippedSplitBytes +=
       preparedSource->runtimeStats_.skippedSplitBytes;
   completedBytes_ += preparedSource->completedBytes_;
@@ -846,16 +885,11 @@ CudfHiveDataSource::getRuntimeStats() {
   return result;
 }
 
-const TypePtr& CudfHiveDataSource::columnType(const std::string& name) const {
+TypePtr CudfHiveDataSource::columnType(const std::string& name) const {
   if (const auto it = columnTypes_.find(name); it != columnTypes_.end()) {
     return it->second;
   }
-  const auto& dataColumns = tableHandle_->dataColumns();
-  VELOX_USER_CHECK_NOT_NULL(
-      dataColumns,
-      "Table schema is required to resolve the type of filter-only column {}",
-      name);
-  return dataColumns->findChild(name);
+  return resolveScanColumnType(*tableHandle_, name, scanColumnsType_);
 }
 
 std::optional<std::string> CudfHiveDataSource::partitionKeyValue(

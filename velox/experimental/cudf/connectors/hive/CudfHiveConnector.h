@@ -17,6 +17,7 @@
 #pragma once
 
 #include "velox/experimental/cudf/connectors/hive/CudfHiveConfig.h"
+#include "velox/experimental/cudf/connectors/hive/CudfTableScanSupport.h"
 
 #include "velox/connectors/hive/HiveConnector.h"
 
@@ -24,18 +25,34 @@
 #include <cudf/io/types.hpp>
 #include <cudf/types.hpp>
 
+#include <optional>
+#include <string>
+
 namespace facebook::velox::cudf_velox::connector::hive {
 
 using namespace facebook::velox::connector;
 using namespace facebook::velox::config;
 
 class CudfHiveConnector final
-    : public ::facebook::velox::connector::hive::HiveConnector {
+    : public ::facebook::velox::connector::hive::HiveConnector,
+      public CudfTableScanSupport {
  public:
   CudfHiveConnector(
       const std::string& id,
       std::shared_ptr<const ConfigBase> config,
       folly::Executor* executor);
+
+  /// The Hive cuDF reader reads file columns and materializes partition keys.
+  /// Unsupported scans have:
+  ///  - An output type cuDF cannot represent, or an unsupported synthesized
+  ///    column such as $path.
+  ///  - A subfield or remaining filter on a column that is neither a data
+  ///    column nor described by an output or filter partition handle. Presto's
+  ///    Hive connector may omit handles for filter-only partition columns;
+  ///    those columns are recognizable only when dataColumns is available.
+  std::optional<std::string> unsupportedGpuScanReason(
+      const ConnectorTableHandlePtr& tableHandle,
+      const ColumnHandleMap& assignments) const override;
 
   std::unique_ptr<DataSource> createDataSource(
       const RowTypePtr& outputType,
