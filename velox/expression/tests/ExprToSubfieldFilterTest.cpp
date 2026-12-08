@@ -533,9 +533,9 @@ TEST_F(ExprToSubfieldFilterTest, timestampWithTimeZoneIsNotPushedDown) {
 
   for (const char* op : {"eq", "neq", "lt", "lte", "gt", "gte"}) {
     SCOPED_TRACE(op);
-    auto call = std::make_shared<core::CallTypedExpr>(
-        BOOLEAN(), op, field, constant);
-    auto [subfield, filter] = leafCallToSubfieldFilter(call);
+    auto call =
+        std::make_shared<core::CallTypedExpr>(BOOLEAN(), op, field, constant);
+    auto [subfield, filter] = toSubfieldFilter(call, /*negated=*/false);
     ASSERT_FALSE(filter);
   }
 }
